@@ -1,0 +1,8 @@
+NTCOM LicAudit
+Copyright (c) 2026 Công ty TNHH NTCOM
+
+Danh sách dấu hiệu nhận biết (máy chủ KMS lậu, tên công cụ/service/thư mục crack, ngưỡng nhận diện
+KMS38, TSforge, Ohook) tham khảo từ dự án WinLicCheck:
+  https://github.com/tiennnict/license.info.vn  (tác giả tiennn.ict)
+  Giấy phép Apache License 2.0 - https://www.apache.org/licenses/LICENSE-2.0
+Mã nguồn NTCOM LicAudit do NTCOM viết lại; không sao chép mã thực thi của WinLicCheck.
