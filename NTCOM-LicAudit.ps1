@@ -60,7 +60,7 @@ param(
 )
 
 $Script:ToolName    = 'NTCOM LicAudit'
-$Script:ToolVersion = '1.1.3'
+$Script:ToolVersion = '1.1.4'
 
 # =============================================================================
 #  KHỐI QUÉT - tự chứa để chạy được cả cục bộ lẫn từ xa (Invoke-Command)
@@ -132,6 +132,8 @@ $Script:ScanBlock = {
     }
 
     # ---------- Kiểm kê máy ----------
+    $PLACEHOLDER = '^\s*$|System Product Name|System Serial Number|System manufacturer|To be filled|Default string|O\.E\.M\.|Not Applicable|^0+$'
+    $bb   = Get-CimInstance Win32_BaseBoard
     $cs   = Get-CimInstance Win32_ComputerSystem
     $bios = Get-CimInstance Win32_BIOS
     $os   = Get-CimInstance Win32_OperatingSystem
@@ -147,9 +149,9 @@ $Script:ScanBlock = {
     $inventory = [PSCustomObject]@{
         ComputerName  = $env:COMPUTERNAME
         Domain        = $cs.Domain
-        Manufacturer  = $cs.Manufacturer
-        Model         = $cs.Model
-        SerialNumber  = $bios.SerialNumber
+        Manufacturer  = $(if ("$($cs.Manufacturer)" -match $PLACEHOLDER -and $bb) { "$($bb.Manufacturer)" } else { $cs.Manufacturer })
+        Model         = $(if ("$($cs.Model)" -match $PLACEHOLDER -and $bb) { "Bo mạch $($bb.Product) (máy lắp ráp)" } else { $cs.Model })
+        SerialNumber  = $(if ("$($bios.SerialNumber)" -match $PLACEHOLDER -and $bb -and "$($bb.SerialNumber)" -notmatch $PLACEHOLDER) { "$($bb.SerialNumber) (serial bo mạch)" } else { $bios.SerialNumber })
         BiosVersion   = $bios.SMBIOSBIOSVersion
         CPU           = "$($cpu.Name)".Trim()
         RamGB         = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
@@ -193,7 +195,15 @@ $Script:ScanBlock = {
     }
     $licenses = @()
     $licenses += $winProds | ForEach-Object { Convert-Product $_ 'Windows' }
-    $licenses += $offProds | ForEach-Object { Convert-Product $_ 'Office' }
+    $m365Early = $false
+    foreach ($s0 in @(Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })) {
+        if (Test-Path (Join-Path $s0.PSPath 'Software\Microsoft\Office\16.0\Common\Licensing\LicensingNext')) { $m365Early = $true }
+    }
+    $licenses += $offProds | ForEach-Object {
+        $row = Convert-Product $_ 'Office'
+        if ("$($_.Name)" -match '_Grace' -and $m365Early) { $row.Status = "$($row.Status) - giấy phép tạm, bản quyền thật là tài khoản Microsoft 365"; $row.Channel = 'Grace (tạm)' }
+        $row
+    }
     $licenses += $off14    | ForEach-Object { Convert-Product $_ 'Office 2010' }
 
     # Microsoft 365 (giấy phép đăng nhập tài khoản, không hiện trong WMI)
@@ -228,6 +238,10 @@ $Script:ScanBlock = {
                     elseif ($isVol -and $days -gt 181) { Add-Finding $grp.T 'KMS bất thường' D1 "Kênh Volume nhưng còn $days ngày (KMS thật tối đa 180)" "WMI $($p.Name)" 'Thời hạn vượt chu kỳ KMS, dấu hiệu giả mạo.' }
                 }
                 elseif ($isVol) { Add-Finding $grp.T 'KMS vĩnh viễn' D1 'Kênh Volume (GVLK) nhưng kích hoạt vĩnh viễn' "WMI $($p.Name)" 'KMS hợp lệ luôn có đếm ngược 180 ngày.' }
+                if ("$($p.Description) $($p.ProductKeyChannel)" -match 'VOLUME_MAK|MAK') {
+                    $wg = $(if ("$($cs.PartOfDomain)" -eq 'False') { ' Máy không vào domain (WORKGROUP), cần hỏi rõ nguồn key.' } else { '' })
+                    Add-Finding $grp.T 'Kích hoạt MAK (cần xác minh nguồn key)' D3 "Kênh Volume:MAK, kích hoạt vĩnh viễn, key ...$($p.PartialProductKey)" "WMI $($p.Name)" ("MAK hợp lệ khi đơn vị có hợp đồng Volume Licensing (VLSC/CSP) và kích hoạt vĩnh viễn là bình thường. Key MAK rò rỉ trên mạng và TSforge (ZeroCID) cũng cho kết quả giống hệt, công cụ không phân biệt được; đối chiếu key ...$($p.PartialProductKey) với hợp đồng." + $wg)
+                }
             }
         }
     }
