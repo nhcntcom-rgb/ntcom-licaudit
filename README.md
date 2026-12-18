@@ -60,6 +60,7 @@ Báo cáo nằm ở `.\NTCOM-LicAudit-Reports\<thời điểm>\`.
 ## Kiểm thử
 
 - `tests/Test-Offline.ps1`: cú pháp, phân loại máy chủ KMS, dựng báo cáo HTML từ dữ liệu giả.
+- `tests/Test-Audit.ps1`: hồi quy lỗi menu [1] ra CSV trống (v1.1.1), khối quét rỗng vẫn ra báo cáo lỗi.
 - `tests/Test-Remediation.ps1`: luồng dọn dẹp với lệnh hệ thống giả lập (xoá đúng dòng lịch sử, cách ly tệp, `-WhatIf` không đổi gì, gõ sai chữ xác nhận thì bỏ qua), che key, đọc mã lỗi.
 
 Cả hai chạy được trên Linux bằng `pwsh`.
@@ -74,6 +75,8 @@ Ghi công: xem `NOTICE`.
 
 ## Lịch sử phiên bản
 
+- 1.1.2 (18/12/2026): sửa lỗi menu [1] không quét (CSV trống); ghi loi-quet.txt để chẩn đoán; không in tiêu đề 2 lần.
+- 1.1.1 (18/12/2026): bộ nạp install.ps1 cho lệnh irm | iex, tham số -Scan.
 - 1.1.0 (18/12/2026): thêm 2 dấu hiệu Office Retail->Volume và kho SPP; xoá lịch sử crack, khôi phục OSPPC.DLL, tái tạo kho SPP, kích hoạt Windows/Office bằng key, changepk, hạ về Home; menu tương tác.
 - 1.0.0 (17/12/2026): bản đầu.
 

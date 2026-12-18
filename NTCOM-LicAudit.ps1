@@ -60,7 +60,7 @@ param(
 )
 
 $Script:ToolName    = 'NTCOM LicAudit'
-$Script:ToolVersion = '1.1.1'
+$Script:ToolVersion = '1.1.2'
 
 # =============================================================================
 #  KHỐI QUÉT - tự chứa để chạy được cả cục bộ lẫn từ xa (Invoke-Command)
@@ -382,13 +382,15 @@ $Script:ScanBlock = {
     }
 
     # ---------- Kết luận ----------
+    $scanAdmin = $false
+    try { $scanAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}
     $lv = @($findings | ForEach-Object { $_.Level })
     $verdict = $(if ($lv -contains 'D1') { 'CO_CAN_THIEP' } elseif ($lv -contains 'D2') { 'NGHI_VAN' } elseif ($lv -contains 'D3') { 'CAN_XAC_MINH' } else { 'KHONG_PHAT_HIEN' })
     $winAct = @($winProds | Where-Object { $_.LicenseStatus -eq 1 }).Count -gt 0
 
     [PSCustomObject]@{
         ScannedAt   = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-        IsAdmin     = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        IsAdmin     = $scanAdmin
         Verdict     = $verdict
         WindowsActivated = $winAct
         HasBiosOemKey    = [bool]$oemKey
@@ -818,7 +820,8 @@ function Invoke-Remediation {
 # =============================================================================
 function Invoke-Audit {
     param([string[]]$Targets)
-    $remote = @($Targets).Count -gt 0
+    $Targets = @($Targets | Where-Object { $_ })   # @($null).Count = 1 nên phải lọc, không thì menu rẽ nhầm sang quét từ xa
+    $remote = $Targets.Count -gt 0
     $runDir = Join-Path $OutDir (Get-Date -Format 'yyyyMMdd-HHmmss')
     New-Item -ItemType Directory -Path $runDir -Force | Out-Null
     $results = @()
@@ -839,9 +842,17 @@ function Invoke-Audit {
         }
     } else {
         Write-Host '  Đang quét máy này ...'
-        $r = & $Script:ScanBlock
+        $Error.Clear()
+        $r = @(& $Script:ScanBlock | Where-Object { $_ -and $_.PSObject.Properties['Verdict'] }) | Select-Object -Last 1
+        if (-not $r) {
+            Write-Host '  Khối quét không trả kết quả. Xem tệp loi-quet.txt trong thư mục báo cáo và gửi cho NTCOM.' -ForegroundColor Red
+            $r = [PSCustomObject]@{ Verdict = 'LOI_KET_NOI'; Error = 'Khối quét không trả kết quả (xem loi-quet.txt)'; Inventory = [PSCustomObject]@{ ComputerName = $env:COMPUTERNAME }; Findings = @(); Licenses = @(); HasBiosOemKey = $false; ScannedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
+        }
         $r | Add-Member -NotePropertyName Computer -NotePropertyValue $env:COMPUTERNAME -Force
         $results += $r
+        # Nhật ký lỗi bị nuốt trong lúc quét (để chẩn đoán máy lạ), chỉ ghi lỗi, không ghi dữ liệu máy
+        @($Error | ForEach-Object { "{0} | dòng {1} | {2}" -f $_.FullyQualifiedErrorId, $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message }) |
+            Select-Object -Unique | Out-File (Join-Path $runDir 'loi-quet.txt') -Encoding UTF8
     }
 
     foreach ($r in $results) {
@@ -934,7 +945,7 @@ if ($localAction -and $remote) { throw 'Các thao tác dọn/kích hoạt chỉ 
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Host ''
-Write-Host "  $Script:ToolName v$Script:ToolVersion - Công ty TNHH NTCOM" -ForegroundColor Cyan
+if ($env:NTCOM_LICAUDIT_LOADER -ne '1') { Write-Host "  $Script:ToolName v$Script:ToolVersion - Công ty TNHH NTCOM" -ForegroundColor Cyan }
 Write-Host '  Không gửi dữ liệu ra mạng. Mọi thao tác ghi đều sao lưu trước và hỏi xác nhận.' -ForegroundColor DarkGray
 if (-not $remote -and -not $isAdmin) { Write-Host '  Cảnh báo: chưa chạy bằng Administrator, kết quả quét có thể thiếu.' -ForegroundColor Yellow }
 if ($localAction -and -not $isAdmin) { throw 'Thao tác dọn/kích hoạt cần quyền Administrator.' }

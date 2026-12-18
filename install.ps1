@@ -12,8 +12,8 @@
 & {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ToolArgs)
 
-    $Ver    = 'v1.1.1'
-    $Sha256 = '59A071B808E6ABA150C2546C179751A09948E24D122C0C96C42EB9414E8CB9D4'
+    $Ver    = 'v1.1.2'
+    $Sha256 = '0E3492C30E1243A3C594B9CEAECC39BEF5B2A141A19DEE38A0F795B9987DB8A7'
     $Repo   = 'nhcntcom-rgb/ntcom-licaudit'
     $Url    = "https://raw.githubusercontent.com/$Repo/$Ver/NTCOM-LicAudit.ps1"
 
@@ -54,6 +54,7 @@
 
     if ($env:NTCOM_LICAUDIT_DRYRUN -eq '1') { Write-Host "  Chế độ thử: đã tải và kiểm xong, không chạy. Tệp: $file"; return }
 
+    $env:NTCOM_LICAUDIT_LOADER = '1'   # script chính khỏi in lại dòng tiêu đề
     $quoted = @($ToolArgs | Where-Object { $_ } | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $exe = (Get-Process -Id $PID).Path
