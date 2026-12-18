@@ -10,7 +10,9 @@
     - Kiểm kê: hãng, model, serial, CPU, RAM, ổ đĩa, phiên bản Windows, kênh giấy phép,
       key OEM trong BIOS (che), danh sách Office và kênh giấy phép, phần mềm crack đã cài.
     - Báo cáo HTML (giao khách), JSON, CSV; quét nhiều máy qua WinRM và gộp bảng tổng hợp.
-    - Tuỳ chọn -Fix (beta): dọn các dấu vết rõ ràng, có sao lưu và bắt gõ xác nhận từng nhóm.
+    - Xử lý (máy cục bộ): dọn dấu vết, khôi phục OSPPC.DLL, xoá dòng lịch sử crack, tái tạo kho SPP,
+      kích hoạt Windows/Office bằng key hợp pháp, đổi phiên bản bằng changepk, hạ về Home.
+      Mọi thao tác ghi đều sao lưu trước và bắt gõ chữ xác nhận.
 
     Kết quả chỉ cho biết "có hay không dấu vết can thiệp kỹ thuật", không khẳng định bản quyền hợp pháp.
     Kết luận cuối cùng do người có thẩm quyền đối chiếu chứng từ mua bán.
@@ -24,8 +26,16 @@
     Quét nhiều máy qua WinRM, xuất báo cáo từng máy và bảng tổng hợp CSV + HTML.
 
 .EXAMPLE
+    .\NTCOM-LicAudit.ps1
+    Chạy không tham số trong cửa sổ PowerShell: mở menu tương tác.
+
+.EXAMPLE
     .\NTCOM-LicAudit.ps1 -Fix
-    Quét rồi hỏi dọn từng nhóm dấu vết (chỉ máy cục bộ, cần quyền Administrator).
+    Quét, dọn từng nhóm dấu vết, tái tạo kho SPP nếu có KMS38/TSforge, rồi kích hoạt lại hợp lệ (cần Administrator).
+
+.EXAMPLE
+    .\NTCOM-LicAudit.ps1 -ActivateWindowsKey XXXXX-XXXXX-XXXXX-XXXXX-XXXXX
+    Kích hoạt Windows bằng key; key lệch phiên bản thì đề nghị đổi phiên bản (changepk) hoặc hạ về Home.
 
 .NOTES
     Phần danh sách dấu hiệu (máy chủ KMS lậu, tên công cụ crack, ngưỡng KMS38/TSforge/Ohook) tham khảo
@@ -40,12 +50,16 @@ param(
     [string]$OutDir = (Join-Path (Get-Location) 'NTCOM-LicAudit-Reports'),
     [string]$Customer = '',
     [switch]$Fix,
+    [switch]$Menu,
+    [string]$ActivateWindowsKey,
+    [string]$ActivateOfficeKey,
+    [switch]$ResetSppStore,
     [switch]$NoHtml,
     [switch]$PassThru
 )
 
 $Script:ToolName    = 'NTCOM LicAudit'
-$Script:ToolVersion = '1.0.0'
+$Script:ToolVersion = '1.1.0'
 
 # =============================================================================
 #  KHỐI QUÉT - tự chứa để chạy được cả cục bộ lẫn từ xa (Invoke-Command)
@@ -491,18 +505,206 @@ function New-SummaryHtml($results) {
 }
 
 # =============================================================================
-#  DỌN DẸP (-Fix, beta) - chỉ máy cục bộ, sao lưu trước, gõ xác nhận từng nhóm
+#  XỬ LÝ - chỉ máy cục bộ, cần Administrator. Sao lưu trước, gõ xác nhận.
 # =============================================================================
+$Script:ActErrors = @{
+    '0xC004F069' = 'Key không khớp phiên bản (SKU) đang cài'
+    '0xC004F050' = 'Key không hợp lệ'
+    '0xC004C003' = 'Key bị Microsoft chặn'
+    '0xC004C008' = 'Key đã dùng quá số lần cho phép'
+    '0xC004C060' = 'Key không còn hiệu lực'
+    '0xC004F074' = 'Không liên lạc được máy chủ KMS'
+    '0x8007232B' = 'Không tìm thấy máy chủ KMS (DNS)'
+    '0xC004F035' = 'Key Volume không dùng được cho máy này'
+    '0x8007007B' = 'Sai loại key hoặc không có máy chủ KMS'
+}
+
+function Hide-KeyText([string]$t) { $t -replace '([A-Za-z0-9]{5}-){4}([A-Za-z0-9]{5})', 'XXXXX-XXXXX-XXXXX-XXXXX-$2' }
+function Test-KeyFormat([string]$k) { $k -match '^[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){4}$' }
+function Confirm-Word([string]$msg, [string]$word) { (Read-Host "  $msg - gõ $word để đồng ý") -ceq $word }
+function Invoke-Slmgr {
+    param([string[]]$SlArgs)
+    Hide-KeyText ((& cscript.exe //nologo "$env:windir\System32\slmgr.vbs" @SlArgs 2>&1) | Out-String)
+}
+function Get-ActError([string]$txt) {
+    if ($txt -match '0x[0-9A-Fa-f]{8}') { return ('0x' + $Matches[0].Substring(2).ToUpper()) }
+    return $null
+}
+function Show-ActResult([string]$step, [string]$txt) {
+    $e = Get-ActError $txt
+    if ($e) {
+        $why = $(if ($Script:ActErrors.ContainsKey($e)) { $Script:ActErrors[$e] } else { 'xem slui.exe 0x2a ' + $e })
+        Write-Host "   [LỖI] $step : $e - $why" -ForegroundColor Red
+    } else { Write-Host "   [OK] $step" -ForegroundColor Green }
+    return $e
+}
+function Get-OsppPath {
+    foreach ($b in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $b) { continue }
+        foreach ($v in '16','15','14') { $p = "$b\Microsoft Office\Office$v\OSPP.VBS"; if (Test-Path $p) { return $p } }
+    }
+    return $null
+}
+function Get-NewBackupDir([string]$tag) {
+    $d = Join-Path $OutDir ("backup\$tag-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+    $d
+}
+
+function Invoke-ActivateWindows {
+    param([string]$Key)
+    if (-not (Test-KeyFormat $Key)) { Write-Host '   Key phải đủ 25 ký tự dạng XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.' -ForegroundColor Red; return }
+    Write-Host ''
+    Write-Host '  KÍCH HOẠT WINDOWS BẰNG KEY' -ForegroundColor Cyan
+    $e = Show-ActResult 'Cài key (slmgr /ipk)' (Invoke-Slmgr @('/ipk', $Key))
+    if ($e -eq '0xC004F069') { Invoke-ChangeEdition -Key $Key; return }
+    if ($e) { return }
+    [void](Show-ActResult 'Kích hoạt trực tuyến (slmgr /ato)' (Invoke-Slmgr @('/ato')))
+    Start-Sleep -Seconds 2
+    $ok = @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" | Where-Object { $_.LicenseStatus -eq 1 }).Count
+    if ($ok) { Write-Host '   Windows: ĐÃ KÍCH HOẠT' -ForegroundColor Green } else { Write-Host '   Windows: chưa kích hoạt. Kiểm tra mạng hoặc liên hệ nơi bán key.' -ForegroundColor Yellow }
+}
+
+function Invoke-ChangeEdition {
+    param([string]$Key)
+    $cur = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+    Write-Host ''
+    Write-Host "  Key không khớp phiên bản đang cài ($cur)." -ForegroundColor Yellow
+    Write-Host '  Nâng phiên bản (vd Home lên Pro) đổi được tại chỗ bằng changepk.exe. Hạ phiên bản thường phải cài lại.'
+    if (-not (Confirm-Word 'Đổi phiên bản Windows cho khớp key bằng changepk.exe' 'DOIPB')) { Write-Host '  Đã huỷ.'; return }
+    try { Start-Process -FilePath 'changepk.exe' -ArgumentList "/ProductKey $Key" -Wait -ErrorAction Stop } catch { Write-Host "   Không chạy được changepk.exe: $_" -ForegroundColor Red }
+    $after = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+    if ($after -ne $cur) { Write-Host "   Đã đổi $cur -> $after. Khởi động lại máy rồi kiểm tra kích hoạt." -ForegroundColor Green; return }
+    Write-Host '   changepk.exe không đổi được phiên bản (thường gặp khi HẠ xuống Home).' -ForegroundColor Yellow
+    if ((Read-Host '  Mở hỗ trợ HẠ VỀ HOME (chỉnh registry, có thể phải Reset Windows)? (y/N)') -match '^[yY]') { Invoke-DowngradeToHome -Key $Key }
+}
+
+function Invoke-DowngradeToHome {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param([string]$Key)
+    $cvPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $cv = Get-ItemProperty $cvPath
+    $build = [int]$cv.CurrentBuildNumber
+    $isWin11 = $build -ge 22000
+    $inPlaceOk = $build -ge 26100   # Windows 11 24H2 trở lên: cài lại tại chỗ qua Windows Update, giữ ứng dụng
+    Write-Host ''
+    Write-Host "  HẠ PHIÊN BẢN VỀ HOME - đang chạy $($cv.ProductName) ($($cv.EditionID), build $build)" -ForegroundColor Cyan
+    if ($inPlaceOk) {
+        Write-Host '  Bản này cài lại tại chỗ qua Windows Update được, GIỮ ứng dụng và tài liệu.'
+        if (-not (Confirm-Word 'Chỉnh registry về Home rồi cài lại qua Windows Update' 'HOME')) { Write-Host '  Đã huỷ.'; return }
+    } else {
+        Write-Host '  CẢNH BÁO: bản Windows này KHÔNG hạ về Home tại chỗ được. Sau khi chỉnh phải Reset this PC,' -ForegroundColor Red
+        Write-Host '  MẤT TOÀN BỘ ỨNG DỤNG đã cài (chỉ giữ được tài liệu nếu chọn Keep my files).' -ForegroundColor Red
+        if (-not (Confirm-Word 'Tôi hiểu sẽ phải Reset Windows và mất ứng dụng' 'DONGY')) { Write-Host '  Đã huỷ.'; return }
+        if (-not (Confirm-Word 'Chắc chắn tiếp tục' 'TIEPTUC')) { Write-Host '  Đã huỷ.'; return }
+    }
+    $bk = Get-NewBackupDir 'edition'
+    & reg.exe export 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' (Join-Path $bk 'CurrentVersion.reg') /y | Out-Null
+    Write-Host "   Đã sao lưu registry: $bk\CurrentVersion.reg"
+    $paths = @($cvPath); if (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion') { $paths += 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion' }
+    try {
+        foreach ($p in $paths) {
+            if ($PSCmdlet.ShouldProcess($p, 'Đặt EditionID = Core')) {
+                Set-ItemProperty -LiteralPath $p -Name EditionID -Value 'Core' -ErrorAction Stop
+                Set-ItemProperty -LiteralPath $p -Name ProductName -Value 'Windows 10 Home' -ErrorAction Stop
+                if ($isWin11) { Set-ItemProperty -LiteralPath $p -Name CompositionEditionID -Value 'Core' -ErrorAction Stop }
+            }
+        }
+        Write-Host '   [OK] Đã chỉnh registry về Home' -ForegroundColor Green
+    } catch { Write-Host "   [LỖI] Không sửa được registry: $_" -ForegroundColor Red; return }
+    [void](Show-ActResult 'Cài key Home (slmgr /ipk)' (Invoke-Slmgr @('/ipk', $Key)))
+    if ($inPlaceOk) {
+        Write-Host '  Tiếp theo: Settings > System > Recovery > "Fix problems using Windows Update" > Reinstall now.'
+        try { Start-Process 'ms-settings:recovery' } catch {}
+        return
+    }
+    if (-not (Confirm-Word 'Mở Reset this PC ngay (nhớ chọn Keep my files)' 'RESETPC')) {
+        Write-Host '  Chưa Reset. Registry đã đổi; khôi phục bằng tệp .reg trong thư mục sao lưu nếu đổi ý.' -ForegroundColor Yellow; return
+    }
+    try { Start-Process -FilePath 'systemreset.exe' -ErrorAction Stop }
+    catch {
+        try { Start-Process -FilePath 'SystemSettingsAdminFlows.exe' -ArgumentList 'FeaturedResetPC' -ErrorAction Stop }
+        catch { Write-Host '   Không mở được công cụ Reset. Vào Settings > System > Recovery > Reset this PC.' -ForegroundColor Red }
+    }
+}
+
+function Invoke-ActivateOffice {
+    param([string]$Key)
+    Write-Host ''
+    Write-Host '  KÍCH HOẠT OFFICE' -ForegroundColor Cyan
+    if (-not $Key) {
+        Write-Host '   [1] Nhập key Office (Retail/MAK)'
+        Write-Host '   [2] Microsoft 365: đăng nhập tài khoản trong Word/Excel (File > Account > Sign in)'
+        Write-Host '   [0] Quay lại'
+        $c = Read-Host '  Chọn'
+        if ($c -eq '2') {
+            Write-Host '   Mở Word, File > Account > Sign in bằng tài khoản có giấy phép Microsoft 365. Nếu đang dính key Volume, gỡ key đó trước (OSPP.VBS /unpkey:<5 ký tự cuối>).'
+            return
+        }
+        if ($c -ne '1') { return }
+        $Key = Read-Host '  Nhập key Office 25 ký tự'
+    }
+    if (-not (Test-KeyFormat $Key)) { Write-Host '   Key phải đủ 25 ký tự dạng XXXXX-XXXXX-XXXXX-XXXXX-XXXXX.' -ForegroundColor Red; return }
+    $ospp = Get-OsppPath
+    if ($ospp) {
+        $e = Show-ActResult 'Cài key (OSPP.VBS /inpkey)' (Hide-KeyText ((& cscript.exe //nologo $ospp "/inpkey:$Key" 2>&1) | Out-String))
+        if ($e) { return }
+        [void](Show-ActResult 'Kích hoạt (OSPP.VBS /act)' (Hide-KeyText ((& cscript.exe //nologo $ospp '/act' 2>&1) | Out-String)))
+    } else {
+        $e = Show-ActResult 'Cài key (slmgr /ipk)' (Invoke-Slmgr @('/ipk', $Key))
+        if ($e) { return }
+        $last5 = $Key.Substring($Key.Length - 5).ToUpper()
+        $p = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey='$last5'" | Select-Object -First 1
+        if ($p) { [void](Show-ActResult 'Kích hoạt (slmgr /ato)' (Invoke-Slmgr @('/ato', $p.ID))) }
+    }
+    Start-Sleep -Seconds 2
+    $ok = @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" | Where-Object { $_.LicenseStatus -eq 1 }).Count
+    if ($ok) { Write-Host '   Office: ĐÃ KÍCH HOẠT' -ForegroundColor Green } else { Write-Host '   Office: chưa kích hoạt.' -ForegroundColor Yellow }
+}
+
+function Reset-SppStore {
+    [CmdletBinding(SupportsShouldProcess = $true)] param()
+    Write-Host ''
+    Write-Host '  TÁI TẠO KHO GIẤY PHÉP SPP' -ForegroundColor Cyan
+    Write-Host '  Dùng khi có KMS38/TSforge (dữ liệu giả nằm trong kho). Giấy phép hợp lệ có thể phải kích hoạt lại sau đó.'
+    if (-not (Confirm-Word 'Tái tạo kho SPP' 'TAITAO')) { Write-Host '  Đã huỷ.'; return }
+    $store = "$env:windir\System32\spp\store\2.0"; if (-not (Test-Path $store)) { $store = "$env:windir\System32\spp\store" }
+    $bk = Get-NewBackupDir 'spp-store'
+    (Invoke-Slmgr @('/dlv')) | Out-File (Join-Path $bk 'slmgr-dlv-truoc.txt') -Encoding UTF8
+    $startType = (Get-Service sppsvc).StartType
+    if (-not $PSCmdlet.ShouldProcess($store, 'Dừng dịch vụ và đổi tên tệp kho')) { return }
+    foreach ($s in 'sppsvc','ClipSVC','osppsvc') { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    $done = 0
+    foreach ($rel in 'data.dat','tokens.dat','cache\cache.dat') {
+        $p = Join-Path $store $rel
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        try {
+            Copy-Item -LiteralPath $p -Destination $bk -Force
+            Rename-Item -LiteralPath $p -NewName ((Split-Path $rel -Leaf) + '.bak') -Force -ErrorAction Stop
+            Write-Host "   [OK] $rel -> .bak" -ForegroundColor Green; $done++
+        } catch { Write-Host "   [LỖI] $rel : $_ (khởi động lại máy rồi chạy lại)" -ForegroundColor Red }
+    }
+    if ($startType) { Set-Service -Name sppsvc -StartupType $startType -ErrorAction SilentlyContinue }
+    Start-Service -Name sppsvc -ErrorAction SilentlyContinue
+    [void](Invoke-Slmgr @('/rilc'))
+    Start-Service -Name ClipSVC -ErrorAction SilentlyContinue
+    $new = @('data.dat','tokens.dat' | Where-Object { Test-Path (Join-Path $store $_) }).Count
+    Write-Host "   Đã xử lý $done tệp, kho mới: $new/2 tệp. Sao lưu: $bk" -ForegroundColor Cyan
+    Write-Host '   KHỞI ĐỘNG LẠI MÁY rồi kích hoạt lại bằng key hợp pháp.' -ForegroundColor Yellow
+}
+
 function Invoke-Remediation {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param($result, [string]$backupDir)
     $fixable = @($result.Findings | Where-Object { $_.FixKind })
-    if (-not $fixable.Count) { Write-Host '  Không có mục nào dọn tự động được.' -ForegroundColor Green; return }
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     Write-Host ''
-    Write-Host '  DỌN DẤU VẾT (beta) - mỗi nhóm phải gõ NTCOM để xác nhận, Enter để bỏ qua.' -ForegroundColor Yellow
+    Write-Host '  DỌN DẤU VẾT - mỗi nhóm phải gõ NTCOM để xác nhận, Enter để bỏ qua.' -ForegroundColor Yellow
     Write-Host "  Sao lưu tại: $backupDir"
-    cscript //nologo "$env:windir\System32\slmgr.vbs" /dlv 2>&1 | Out-File (Join-Path $backupDir 'slmgr-dlv-truoc.txt') -Encoding UTF8
+    (Invoke-Slmgr @('/dlv')) | Out-File (Join-Path $backupDir 'slmgr-dlv-truoc.txt') -Encoding UTF8
+    if (-not $fixable.Count) { Write-Host '  Không có mục nào dọn tự động được.' -ForegroundColor Green }
+    $doneOhook = @{}
 
     foreach ($grp in ($fixable | Group-Object FixKind)) {
         Write-Host ''
@@ -522,13 +724,10 @@ function Invoke-Remediation {
                         }
                     }
                     'KmsConfig' {
-                        if ($f.FixData.RegKey) { reg export ($f.FixData.RegKey -replace '^.*::','' -replace '^HKLM:','HKLM') (Join-Path $backupDir ("kms-" + [guid]::NewGuid().ToString('N').Substring(0,6) + '.reg')) /y | Out-Null }
+                        if ($f.FixData.RegKey) { & reg.exe export ($f.FixData.RegKey -replace '^.*::','' -replace '^HKLM:','HKLM') (Join-Path $backupDir ("kms-" + [guid]::NewGuid().ToString('N').Substring(0,6) + '.reg')) /y | Out-Null }
                         if ($PSCmdlet.ShouldProcess($f.Location, 'Xoá cấu hình máy chủ KMS')) {
-                            if ($f.FixData.Scope -eq 'Office') {
-                                foreach ($o in Get-ChildItem "$env:ProgramFiles\Microsoft Office\Office1*\OSPP.VBS", "${env:ProgramFiles(x86)}\Microsoft Office\Office1*\OSPP.VBS" -ErrorAction SilentlyContinue) {
-                                    cscript //nologo $o.FullName /remhst | Out-Null
-                                }
-                            } else { cscript //nologo "$env:windir\System32\slmgr.vbs" /ckms | Out-Null }
+                            if ($f.FixData.Scope -eq 'Office') { $o = Get-OsppPath; if ($o) { & cscript.exe //nologo $o /remhst | Out-Null } }
+                            else { [void](Invoke-Slmgr @('/ckms')) }
                             if ($f.FixData.RegKey) { Remove-ItemProperty -Path $f.FixData.RegKey -Name KeyManagementServiceName, KeyManagementServicePort -ErrorAction SilentlyContinue }
                         }
                     }
@@ -550,6 +749,30 @@ function Invoke-Remediation {
                             Move-Item -LiteralPath $p -Destination $dest -Force
                         }
                     }
+                    'OhookShared' {
+                        $d = $f.FixData.Dir
+                        if ($doneOhook.ContainsKey($d)) { break }
+                        $doneOhook[$d] = $true
+                        $hook = Join-Path $d 'OSPPC.DLL'; $orig = Join-Path $d 'sppcs.dll'
+                        $q = Join-Path $backupDir 'quarantine'; New-Item -ItemType Directory -Path $q -Force | Out-Null
+                        if ($PSCmdlet.ShouldProcess($d, 'Khôi phục OSPPC.DLL gốc')) {
+                            if (Test-Path $hook) { Move-Item -LiteralPath $hook -Destination (Join-Path $q 'OSPPC.DLL.hook') -Force }
+                            if (Test-Path $orig) {
+                                Rename-Item -LiteralPath $orig -NewName 'OSPPC.DLL' -Force
+                                $sig = Get-AuthenticodeSignature (Join-Path $d 'OSPPC.DLL')
+                                Write-Host "   OSPPC.DLL gốc đã đặt lại, chữ ký: $($sig.Status)" -ForegroundColor $(if ($sig.Status -eq 'Valid') {'Green'} else {'Yellow'})
+                            } else { Write-Host '   Không còn bản OSPPC.DLL gốc: chạy Quick Repair Office để cài lại.' -ForegroundColor Yellow }
+                        }
+                    }
+                    'History' {
+                        $file = $f.FixData.File
+                        $u = $(if ($file -match '[\\/]Users[\\/]([^\\/]+)') { $Matches[1] } else { 'u' + (Get-Random -Maximum 9999) })
+                        Copy-Item -LiteralPath $file -Destination (Join-Path $backupDir "history-$u.txt") -Force
+                        if ($PSCmdlet.ShouldProcess($file, "Xoá $(@($f.FixData.Lines).Count) dòng lệnh crack")) {
+                            $keep = @(Get-Content -LiteralPath $file -Force | Where-Object { $f.FixData.Lines -notcontains $_ })
+                            Set-Content -LiteralPath $file -Value $keep -Encoding UTF8
+                        }
+                    }
                     'DefenderExclusion' {
                         if ($PSCmdlet.ShouldProcess($f.FixData.Value, 'Gỡ ngoại lệ Defender')) {
                             Remove-MpPreference -ExclusionPath $f.FixData.Value -ErrorAction SilentlyContinue
@@ -562,20 +785,133 @@ function Invoke-Remediation {
         }
     }
 
+    # Dữ liệu giả nằm trong kho giấy phép thì phải tái tạo kho
+    if (@($result.Findings | Where-Object { $_.Method -match 'TSforge|KMS38|KMS bất thường|KMS vĩnh viễn|Kho SPP' }).Count) {
+        Write-Host ''
+        Write-Host '  Phát hiện KMS38/TSforge: dữ liệu giả nằm trong kho giấy phép, cần tái tạo kho SPP.' -ForegroundColor Yellow
+        Reset-SppStore
+    }
+    if (@($result.Findings | Where-Object { $_.Method -match 'Vá tệp hệ thống' }).Count) {
+        Write-Host '  Có tệp hệ thống bị vá: chạy  sfc /scannow  rồi khởi động lại.' -ForegroundColor Yellow
+    }
+
+    # Kích hoạt lại hợp lệ
     Write-Host ''
-    Write-Host '  Việc nên làm tiếp (không tự chạy):' -ForegroundColor Cyan
-    Write-Host '   - sfc /scannow  (nếu có mục "Vá tệp hệ thống")'
-    Write-Host '   - Office: Settings > Apps > Microsoft Office > Modify > Quick Repair (nếu có Ohook)'
+    Write-Host '  KÍCH HOẠT LẠI HỢP LỆ' -ForegroundColor Cyan
     $oem = (Get-CimInstance SoftwareLicensingService).OA3xOriginalProductKey
-    if ($oem) {
-        Write-Host '   - Máy có key OEM trong BIOS. Kích hoạt lại Windows hợp lệ:'
-        Write-Host '       slmgr /ipk <key OEM>   rồi   slmgr /ato'
-        if ((Read-Host '  Cài key OEM trong BIOS và kích hoạt ngay? Gõ NTCOM để đồng ý') -ceq 'NTCOM') {
-            cscript //nologo "$env:windir\System32\slmgr.vbs" /ipk $oem
-            cscript //nologo "$env:windir\System32\slmgr.vbs" /ato
+    if ($oem) { Write-Host "   Máy có key OEM trong BIOS ($(Hide-KeyText $oem))." }
+    Write-Host '   [1] Windows: dùng key OEM trong BIOS' -ForegroundColor $(if ($oem) {'White'} else {'DarkGray'})
+    Write-Host '   [2] Windows: nhập key Retail/MAK'
+    Write-Host '   [3] Office: nhập key hoặc đăng nhập Microsoft 365'
+    Write-Host '   [0] Bỏ qua'
+    switch (Read-Host '  Chọn') {
+        '1' { if ($oem) { Invoke-ActivateWindows -Key $oem } else { Write-Host '   Máy không có key OEM.' } }
+        '2' { Invoke-ActivateWindows -Key (Read-Host '  Nhập key Windows 25 ký tự') }
+        '3' { Invoke-ActivateOffice }
+    }
+    (Invoke-Slmgr @('/dlv')) | Out-File (Join-Path $backupDir 'slmgr-dlv-sau.txt') -Encoding UTF8
+}
+
+# =============================================================================
+#  QUÉT VÀ XUẤT BÁO CÁO
+# =============================================================================
+function Invoke-Audit {
+    param([string[]]$Targets)
+    $remote = @($Targets).Count -gt 0
+    $runDir = Join-Path $OutDir (Get-Date -Format 'yyyyMMdd-HHmmss')
+    New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+    $results = @()
+    if ($remote) {
+        foreach ($c in $Targets) {
+            Write-Host "  Đang quét $c ..." -NoNewline
+            try {
+                $ic = @{ ComputerName = $c; ScriptBlock = $Script:ScanBlock; ErrorAction = 'Stop' }
+                if ($Credential) { $ic.Credential = $Credential }
+                $r = Invoke-Command @ic | Select-Object * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+                $r | Add-Member -NotePropertyName Computer -NotePropertyValue $c -Force
+                Write-Host " $($Script:VerdictText[$r.Verdict][0])"
+            } catch {
+                Write-Host ' lỗi kết nối' -ForegroundColor Red
+                $r = [PSCustomObject]@{ Computer = $c; Verdict = 'LOI_KET_NOI'; Error = "$_"; Inventory = [PSCustomObject]@{ ComputerName = $c }; Findings = @(); Licenses = @(); HasBiosOemKey = $false; ScannedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
+            }
+            $results += $r
+        }
+    } else {
+        Write-Host '  Đang quét máy này ...'
+        $r = & $Script:ScanBlock
+        $r | Add-Member -NotePropertyName Computer -NotePropertyValue $env:COMPUTERNAME -Force
+        $results += $r
+    }
+
+    foreach ($r in $results) {
+        $base = ($r.Computer -replace '[^\w\.-]', '_')
+        $r | Add-Member -NotePropertyName HtmlFile -NotePropertyValue "$base.html" -Force
+        $r | ConvertTo-Json -Depth 6 | Out-File (Join-Path $runDir "$base.json") -Encoding UTF8
+        if (-not $NoHtml) { New-MachineHtml $r | Out-File (Join-Path $runDir "$base.html") -Encoding UTF8 }
+    }
+    $results | ForEach-Object {
+        [PSCustomObject]@{
+            May = $_.Computer; KetLuan = $Script:VerdictText[$_.Verdict][0]; SoDauHieu = @($_.Findings).Count
+            Hang = $_.Inventory.Manufacturer; Model = $_.Inventory.Model; Serial = $_.Inventory.SerialNumber
+            HeDieuHanh = $_.Inventory.OS; PhienBan = $_.Inventory.EditionID; Build = $_.Inventory.Build; WindowsDaKichHoat = $_.WindowsActivated
+            KeyOEM = $_.HasBiosOemKey; DauHieu = (@($_.Findings | ForEach-Object { "[$($_.Level)] $($_.Method)" }) -join '; ')
+            Loi = $_.Error
+        }
+    } | Export-Csv (Join-Path $runDir 'tong-hop.csv') -NoTypeInformation -Encoding UTF8
+    if (-not $NoHtml -and $results.Count -gt 1) { New-SummaryHtml $results | Out-File (Join-Path $runDir 'tong-hop.html') -Encoding UTF8 }
+
+    foreach ($r in $results) {
+        $v = $Script:VerdictText[$r.Verdict]
+        Write-Host ''
+        Write-Host "  [$($r.Computer)] $($v[0])" -ForegroundColor $(switch ($r.Verdict) { 'CO_CAN_THIEP' {'Red'} 'NGHI_VAN' {'DarkYellow'} 'CAN_XAC_MINH' {'Yellow'} 'KHONG_PHAT_HIEN' {'Green'} default {'Gray'} })
+        foreach ($l in $r.Licenses) { Write-Host ("    {0,-10} {1} | {2} | {3}" -f $l.Kind, $l.Name, $l.Channel, $l.Status) -ForegroundColor DarkGray }
+        foreach ($f in ($r.Findings | Sort-Object Level)) { Write-Host "    [$($Script:LevelText[$f.Level])] $($f.Target): $($f.Signal)" }
+    }
+    Write-Host ''
+    Write-Host "  Báo cáo: $runDir" -ForegroundColor Cyan
+    if (-not $NoHtml -and -not $remote -and $Host.Name -eq 'ConsoleHost') { try { Start-Process (Join-Path $runDir $results[0].HtmlFile) } catch {} }
+    [PSCustomObject]@{ Results = $results; RunDir = $runDir }
+}
+
+function Read-Targets([string]$s) {
+    if (Test-Path -LiteralPath $s) { return @(Get-Content $s | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^#' }) }
+    return @($s -split '[,;\s]+' | Where-Object { $_ })
+}
+
+function Show-Menu {
+    while ($true) {
+        Write-Host ''
+        Write-Host '  ================= MENU =================' -ForegroundColor Cyan
+        Write-Host '   [1] Quét máy này và xuất báo cáo'
+        Write-Host '   [2] Quét, dọn dấu vết crack và kích hoạt lại hợp lệ'
+        Write-Host '   [3] Kích hoạt Windows bằng key (OEM trong BIOS / Retail / MAK)'
+        Write-Host '   [4] Kích hoạt Office (key hoặc Microsoft 365)'
+        Write-Host '   [5] Tái tạo kho giấy phép SPP (sau KMS38/TSforge)'
+        Write-Host '   [6] Quét nhiều máy trong mạng (WinRM)'
+        Write-Host '   [0] Thoát'
+        $c = Read-Host '  Chọn'
+        $needAdmin = $c -in '2','3','4','5'
+        if ($needAdmin -and -not $isAdmin) { Write-Host '  Mục này cần chạy PowerShell bằng Administrator.' -ForegroundColor Red; continue }
+        switch ($c) {
+            '1' { [void](Invoke-Audit) }
+            '2' { $a = Invoke-Audit; Invoke-Remediation $a.Results[0] (Join-Path $a.RunDir 'backup') }
+            '3' {
+                $oem = (Get-CimInstance SoftwareLicensingService).OA3xOriginalProductKey
+                if ($oem -and (Read-Host "  Dùng key OEM trong BIOS ($(Hide-KeyText $oem))? (Y/n)") -notmatch '^[nN]') { Invoke-ActivateWindows -Key $oem }
+                else { Invoke-ActivateWindows -Key (Read-Host '  Nhập key Windows 25 ký tự') }
+            }
+            '4' { Invoke-ActivateOffice }
+            '5' { Reset-SppStore }
+            '6' {
+                $t = Read-Targets (Read-Host '  Nhập tên/IP các máy (cách nhau dấu phẩy) hoặc đường dẫn tệp danh sách')
+                if ($t.Count) {
+                    if (-not $Credential -and (Read-Host '  Dùng tài khoản khác để kết nối? (y/N)') -match '^[yY]') { $Credential = Get-Credential }
+                    [void](Invoke-Audit -Targets $t)
+                }
+            }
+            '0' { return }
         }
     }
-    cscript //nologo "$env:windir\System32\slmgr.vbs" /dlv 2>&1 | Out-File (Join-Path $backupDir 'slmgr-dlv-sau.txt') -Encoding UTF8
 }
 
 # =============================================================================
@@ -583,72 +919,26 @@ function Invoke-Remediation {
 # =============================================================================
 $targets = @()
 if ($ComputerName) { $targets += $ComputerName }
-if ($ComputerListFile) { $targets += @(Get-Content $ComputerListFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^#' }) }
+if ($ComputerListFile) { $targets += Read-Targets $ComputerListFile }
 $remote = $targets.Count -gt 0
-if ($Fix -and $remote) { throw '-Fix chỉ chạy trên máy cục bộ. Hãy chạy công cụ trực tiếp trên máy cần dọn.' }
+$localAction = $Fix -or $ActivateWindowsKey -or $ActivateOfficeKey -or $ResetSppStore
+if ($localAction -and $remote) { throw 'Các thao tác dọn/kích hoạt chỉ chạy trên máy cục bộ. Hãy chạy công cụ trực tiếp trên máy đó.' }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Host ''
 Write-Host "  $Script:ToolName v$Script:ToolVersion - Công ty TNHH NTCOM" -ForegroundColor Cyan
-Write-Host '  Chế độ: chỉ đọc. Không gửi dữ liệu ra mạng.' -ForegroundColor DarkGray
-if (-not $remote -and -not $isAdmin) { Write-Host '  Cảnh báo: chưa chạy bằng Administrator, kết quả có thể thiếu.' -ForegroundColor Yellow }
-if ($Fix -and -not $isAdmin) { throw '-Fix cần quyền Administrator.' }
+Write-Host '  Không gửi dữ liệu ra mạng. Mọi thao tác ghi đều sao lưu trước và hỏi xác nhận.' -ForegroundColor DarkGray
+if (-not $remote -and -not $isAdmin) { Write-Host '  Cảnh báo: chưa chạy bằng Administrator, kết quả quét có thể thiếu.' -ForegroundColor Yellow }
+if ($localAction -and -not $isAdmin) { throw 'Thao tác dọn/kích hoạt cần quyền Administrator.' }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$runDir = Join-Path $OutDir $stamp
-New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+$interactive = $Host.Name -eq 'ConsoleHost' -and [Environment]::UserInteractive
+if ($Menu -or ($interactive -and $PSBoundParameters.Count -eq 0)) { Show-Menu; return }
 
-$results = @()
-if ($remote) {
-    foreach ($c in $targets) {
-        Write-Host "  Đang quét $c ..." -NoNewline
-        try {
-            $ic = @{ ComputerName = $c; ScriptBlock = $Script:ScanBlock; ErrorAction = 'Stop' }
-            if ($Credential) { $ic.Credential = $Credential }
-            $r = Invoke-Command @ic
-            $r = $r | Select-Object * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
-            $r | Add-Member -NotePropertyName Computer -NotePropertyValue $c -Force
-            Write-Host " $($Script:VerdictText[$r.Verdict][0])"
-        } catch {
-            Write-Host ' lỗi kết nối' -ForegroundColor Red
-            $r = [PSCustomObject]@{ Computer = $c; Verdict = 'LOI_KET_NOI'; Error = "$_"; Inventory = [PSCustomObject]@{ ComputerName = $c }; Findings = @(); Licenses = @(); HasBiosOemKey = $false; ScannedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
-        }
-        $results += $r
-    }
-} else {
-    $r = & $Script:ScanBlock
-    $r | Add-Member -NotePropertyName Computer -NotePropertyValue $env:COMPUTERNAME -Force
-    $results += $r
-}
+if ($ActivateWindowsKey) { Invoke-ActivateWindows -Key $ActivateWindowsKey }
+if ($ActivateOfficeKey)  { Invoke-ActivateOffice -Key $ActivateOfficeKey }
+if ($ResetSppStore)      { Reset-SppStore }
+if ($ActivateWindowsKey -or $ActivateOfficeKey -or $ResetSppStore) { if (-not $Fix) { return } }
 
-foreach ($r in $results) {
-    $base = ($r.Computer -replace '[^\w\.-]', '_')
-    $r | Add-Member -NotePropertyName HtmlFile -NotePropertyValue "$base.html" -Force
-    $r | ConvertTo-Json -Depth 6 | Out-File (Join-Path $runDir "$base.json") -Encoding UTF8
-    if (-not $NoHtml) { New-MachineHtml $r | Out-File (Join-Path $runDir "$base.html") -Encoding UTF8 }
-}
-$results | ForEach-Object {
-    [PSCustomObject]@{
-        May = $_.Computer; KetLuan = $Script:VerdictText[$_.Verdict][0]; SoDauHieu = @($_.Findings).Count
-        Hang = $_.Inventory.Manufacturer; Model = $_.Inventory.Model; Serial = $_.Inventory.SerialNumber
-        HeDieuHanh = $_.Inventory.OS; Build = $_.Inventory.Build; WindowsDaKichHoat = $_.WindowsActivated
-        KeyOEM = $_.HasBiosOemKey; DauHieu = (@($_.Findings | ForEach-Object { "[$($_.Level)] $($_.Method)" }) -join '; ')
-        Loi = $_.Error
-    }
-} | Export-Csv (Join-Path $runDir 'tong-hop.csv') -NoTypeInformation -Encoding UTF8
-if (-not $NoHtml -and $results.Count -gt 1) { New-SummaryHtml $results | Out-File (Join-Path $runDir 'tong-hop.html') -Encoding UTF8 }
-
-# In tóm tắt ra màn hình
-foreach ($r in $results) {
-    $v = $Script:VerdictText[$r.Verdict]
-    Write-Host ''
-    Write-Host "  [$($r.Computer)] $($v[0])" -ForegroundColor $(switch ($r.Verdict) { 'CO_CAN_THIEP' {'Red'} 'NGHI_VAN' {'DarkYellow'} 'CAN_XAC_MINH' {'Yellow'} 'KHONG_PHAT_HIEN' {'Green'} default {'Gray'} })
-    foreach ($l in $r.Licenses) { Write-Host ("    {0,-10} {1} | {2} | {3}" -f $l.Kind, $l.Name, $l.Channel, $l.Status) -ForegroundColor DarkGray }
-    foreach ($f in ($r.Findings | Sort-Object Level)) { Write-Host "    [$($Script:LevelText[$f.Level])] $($f.Target): $($f.Signal)" }
-}
-Write-Host ''
-Write-Host "  Báo cáo: $runDir" -ForegroundColor Cyan
-
-if ($Fix) { Invoke-Remediation $results[0] (Join-Path $runDir 'backup') }
-if (-not $NoHtml -and -not $remote -and $Host.Name -eq 'ConsoleHost') { try { Start-Process (Join-Path $runDir "$($results[0].HtmlFile)") } catch {} }
-if ($PassThru) { $results }
+$audit = Invoke-Audit -Targets $targets
+if ($Fix) { Invoke-Remediation $audit.Results[0] (Join-Path $audit.RunDir 'backup') }
+if ($PassThru) { $audit.Results }

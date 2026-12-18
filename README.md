@@ -7,11 +7,15 @@ Mặc định **chỉ đọc**, không gửi dữ liệu ra mạng, không tải
 
 | Nhóm | Nội dung |
 |---|---|
-| Phát hiện | KMS lậu (danh sách + hậu tố tên miền), KMS cục bộ (cổng 1688, kiểm chữ ký tiến trình), KMS38, TSforge (KMS4k, ZeroCID), KMS vĩnh viễn bất thường, Ohook Office, hosts chặn máy chủ Microsoft, tác vụ/service/tiến trình/thư mục crack, phần mềm crack đã cài, tệp cấp phép hệ thống mất chữ ký, ngoại lệ và lịch sử Defender, lịch sử lệnh `irm ... \| iex` |
+| Phát hiện | Office chuyển Retail sang Volume (Mondo, OSPPReady), kho SPP bị sửa (mốc thời gian), KMS lậu (danh sách + hậu tố tên miền), KMS cục bộ (cổng 1688, kiểm chữ ký tiến trình), KMS38, TSforge (KMS4k, ZeroCID), KMS vĩnh viễn bất thường, Ohook Office, hosts chặn máy chủ Microsoft, tác vụ/service/tiến trình/thư mục crack, phần mềm crack đã cài, tệp cấp phép hệ thống mất chữ ký, ngoại lệ và lịch sử Defender, lịch sử lệnh `irm ... \| iex` |
 | Kiểm kê | Hãng, model, serial, BIOS, CPU, RAM, ổ đĩa, Windows và build, ngày cài, TPM, Secure Boot, key OEM trong BIOS (che), Office (MSI, C2R, Microsoft 365), Defender |
 | Báo cáo | HTML nhận diện NTCOM từng máy, JSON, CSV tổng hợp, HTML tổng hợp nhiều máy |
 | Quét nhiều máy | `-ComputerName` hoặc `-ComputerListFile` qua WinRM |
-| Dọn dẹp (beta) | `-Fix`: dọn hosts, cấu hình KMS lạ, tác vụ, service, tiến trình, tệp crack (cách ly, không xoá), ngoại lệ Defender. Sao lưu trước, gõ `NTCOM` để xác nhận từng nhóm, hỗ trợ `-WhatIf`. Tuỳ chọn kích hoạt lại bằng key OEM trong BIOS |
+| Dọn dẹp | `-Fix`: dọn hosts, cấu hình KMS lạ, tác vụ, service, tiến trình, tệp crack (cách ly, không xoá), ngoại lệ Defender, dòng lệnh crack trong lịch sử PowerShell, khôi phục OSPPC.DLL gốc (Ohook). Sao lưu trước, gõ `NTCOM` từng nhóm, hỗ trợ `-WhatIf` |
+| Tái tạo kho SPP | Tự đề nghị khi có KMS38/TSforge, hoặc `-ResetSppStore`. Gõ `TAITAO` |
+| Kích hoạt hợp lệ | Windows bằng key OEM trong BIOS, Retail hoặc MAK (`-ActivateWindowsKey`); Office bằng key hoặc hướng dẫn Microsoft 365 (`-ActivateOfficeKey`). Báo lỗi theo mã (0xC004F069, 0xC004C008...) |
+| Đổi phiên bản | Key lệch phiên bản: đổi bằng `changepk.exe` (gõ `DOIPB`); hạ về Home: Windows 11 24H2+ cài lại tại chỗ qua Windows Update (gõ `HOME`), bản cũ hơn phải Reset this PC (gõ `DONGY`, `TIEPTUC`, `RESETPC`) |
+| Menu | Chạy không tham số trong cửa sổ PowerShell sẽ mở menu tương tác, hoặc dùng `-Menu` |
 
 Mức kết luận: **Có dấu vết can thiệp** (dấu hiệu chắc chắn) > **Nghi vấn** > **Cần xác minh** (có thể là cấu hình hợp lệ) > **Không phát hiện**.
 
@@ -21,19 +25,25 @@ PowerShell 5.1 trở lên, mở bằng **Run as Administrator**:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\NTCOM-LicAudit.ps1                                   # quét máy này
+.\NTCOM-LicAudit.ps1                                   # mở menu tương tác
+.\NTCOM-LicAudit.ps1 -NoHtml:$false -Customer "ABC"     # quét ngay, không qua menu
 .\NTCOM-LicAudit.ps1 -Customer "Công ty ABC"           # ghi tên khách lên báo cáo
 .\NTCOM-LicAudit.ps1 -ComputerListFile .\may.txt -Credential (Get-Credential)   # quét nhiều máy
 .\NTCOM-LicAudit.ps1 -Fix -WhatIf                      # xem trước việc dọn, không đổi gì
-.\NTCOM-LicAudit.ps1 -Fix                              # dọn thật (beta)
+.\NTCOM-LicAudit.ps1 -Fix                              # dọn, tái tạo kho SPP nếu cần, kích hoạt lại
+.\NTCOM-LicAudit.ps1 -ActivateWindowsKey XXXXX-XXXXX-XXXXX-XXXXX-XXXXX
+.\NTCOM-LicAudit.ps1 -ResetSppStore
 ```
 
 Báo cáo nằm ở `.\NTCOM-LicAudit-Reports\<thời điểm>\`.
 
 ## Kiểm thử
 
-`tests/Test-Offline.ps1` kiểm cú pháp, phân loại máy chủ KMS và dựng báo cáo HTML từ dữ liệu giả. Chạy được trên Linux bằng `pwsh`.
-Phần quét và `-Fix` cần kiểm trên máy Windows thật trước khi dùng cho khách.
+- `tests/Test-Offline.ps1`: cú pháp, phân loại máy chủ KMS, dựng báo cáo HTML từ dữ liệu giả.
+- `tests/Test-Remediation.ps1`: luồng dọn dẹp với lệnh hệ thống giả lập (xoá đúng dòng lịch sử, cách ly tệp, `-WhatIf` không đổi gì, gõ sai chữ xác nhận thì bỏ qua), che key, đọc mã lỗi.
+
+Cả hai chạy được trên Linux bằng `pwsh`.
+Phần quét, kích hoạt, đổi phiên bản và tái tạo kho SPP cần kiểm trên máy Windows thật trước khi dùng cho khách.
 
 ## Lưu ý
 
@@ -41,3 +51,8 @@ Kết quả chỉ cho biết có hay không dấu vết can thiệp kỹ thuật
 Kết luận cuối cùng cần người có thẩm quyền đối chiếu chứng từ mua bản quyền.
 
 Ghi công: xem `NOTICE`.
+
+## Lịch sử phiên bản
+
+- 1.1.0 (18/12/2026): thêm 2 dấu hiệu Office Retail->Volume và kho SPP; xoá lịch sử crack, khôi phục OSPPC.DLL, tái tạo kho SPP, kích hoạt Windows/Office bằng key, changepk, hạ về Home; menu tương tác.
+- 1.0.0 (17/12/2026): bản đầu.
