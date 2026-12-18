@@ -141,6 +141,7 @@ $Script:ScanBlock = {
         Disks         = ($disks -join '; ')
         OS            = $os.Caption
         DisplayVersion= "$($cv.DisplayVersion)"
+        EditionID     = "$($cv.EditionID)"
         Build         = "$($os.BuildNumber).$($cv.UBR)"
         InstallDate   = $(if ($os.InstallDate) { $os.InstallDate.ToString('yyyy-MM-dd') } else { '' })
         TPM           = $(if ($tpm) { "$($tpm.SpecVersion)".Split(',')[0] } else { 'không có/không đọc được' })
@@ -297,9 +298,41 @@ $Script:ScanBlock = {
     foreach ($base in @($env:CommonProgramFiles, ${env:CommonProgramFiles(x86)})) {
         if (-not $base) { continue }
         $shared = "$base\Microsoft Shared\OfficeSoftwareProtectionPlatform"
-        if (Test-Path "$shared\sppcs.dll") { Add-Finding 'Office' 'Ohook' D1 'Có sppcs.dll (OSPPC.DLL gốc bị đổi tên)' "$shared\sppcs.dll" 'Ohook thay OSPPC.DLL bằng DLL hook. Sửa: chạy Quick Repair Office.' }
+        if (Test-Path "$shared\sppcs.dll") { Add-Finding 'Office' 'Ohook' D1 'Có sppcs.dll (OSPPC.DLL gốc bị đổi tên)' "$shared\sppcs.dll" 'Ohook thay OSPPC.DLL bằng DLL hook.' 'OhookShared' @{ Dir = $shared } }
         $o = Get-Item "$shared\OSPPC.DLL" -Force
-        if ($o -and $o.Length -lt 100KB) { Add-Finding 'Office' 'Ohook' D1 "OSPPC.DLL nhỏ bất thường ($($o.Length) byte)" $o.FullName 'Bản gốc luôn từ 100 KB trở lên. Sửa: chạy Quick Repair Office.' }
+        if ($o -and $o.Length -lt 100KB) { Add-Finding 'Office' 'Ohook' D1 "OSPPC.DLL nhỏ bất thường ($($o.Length) byte)" $o.FullName 'Bản gốc luôn từ 100 KB trở lên.' 'OhookShared' @{ Dir = $shared } }
+    }
+
+    # Office: chuyển bản Retail sang Volume để kích hoạt KMS
+    if ($c2r) {
+        $pids = "$($c2r.ProductReleaseIds)"
+        $volLic = @($offProds | Where-Object { "$($_.Description)" -match 'VOLUME_KMSCLIENT' -or "$($_.Name)" -match 'VL_KMS_Client' -or "$($_.ProductKeyChannel)" -match 'Volume' })
+        if ($pids -match 'Mondo.*Volume') {
+            Add-Finding 'Office' 'Chuyển Retail sang Volume' D2 "ProductReleaseIds chứa Mondo Volume: $pids" 'HKLM\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' 'Microsoft không bán Mondo cho khách cuối; gần như luôn do chuyển đổi để kích hoạt KMS.'
+        } elseif ($pids -match 'Volume') {
+            Add-Finding 'Office' 'Office bản Volume (cần xác minh)' D3 "ProductReleaseIds: $pids" 'HKLM\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' 'Hợp lệ nếu đơn vị có hợp đồng Volume License; đối chiếu chứng từ.'
+        }
+        if ($pids -and $volLic.Count -and $pids -notmatch 'Volume') {
+            Add-Finding 'Office' 'Chuyển Retail sang Volume' D2 "Gói cài Retail ($pids) nhưng giấy phép là Volume: $(($volLic | ForEach-Object { $_.Name }) -join '; ')" 'ClickToRun + WMI' 'Không có đường chuyển hợp lệ từ gói Retail C2R sang giấy phép Volume.'
+        }
+        foreach ($prop in $c2r.PSObject.Properties) {
+            if ($prop.Name -match '^(.+Volume)\.OSPPReady$' -and $pids -and $pids -notmatch [regex]::Escape($Matches[1])) {
+                Add-Finding 'Office' 'Dấu vết nạp giấy phép Volume' D3 "Có cờ $($prop.Name) nhưng gói cài không phải $($Matches[1])" 'HKLM\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' 'Bộ giấy phép Volume từng được nạp vào bản cài Retail.'
+            }
+        }
+    }
+
+    # Kho giấy phép SPP bị sửa sau ngày cài, không gần đợt Windows Update (độ tin cậy thấp)
+    $store = "$win\System32\spp\store\2.0"; if (-not (Test-Path $store)) { $store = "$win\System32\spp\store" }
+    $instDate = $null; if ($cv.InstallDate) { $instDate = (Get-Date '1970-01-01').AddSeconds([double]$cv.InstallDate).ToLocalTime() }
+    $wuTimes = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient' } -MaxEvents 300 | ForEach-Object { $_.TimeCreated })
+    foreach ($rel in 'data.dat','tokens.dat') {
+        $it = Get-Item -LiteralPath (Join-Path $store $rel) -Force
+        if (-not $it -or -not $instDate) { continue }
+        $nearWU = @($wuTimes | Where-Object { [math]::Abs(($_ - $it.LastWriteTime).TotalHours) -lt 48 }).Count -gt 0
+        if (-not $nearWU -and $it.LastWriteTime -gt $instDate.AddDays(2) -and $wuTimes.Count) {
+            Add-Finding 'Windows' 'Kho SPP bị sửa (độ tin cậy thấp)' D3 "$rel sửa lúc $($it.LastWriteTime.ToString('yyyy-MM-dd HH:mm')), không gần đợt Windows Update" $it.FullName 'TSforge sửa trực tiếp kho SPP; nhưng khắc phục sự cố hợp lệ cũng có thể đổi mốc này.'
+        }
     }
 
     # hosts chặn máy chủ kích hoạt
@@ -325,7 +358,7 @@ $Script:ScanBlock = {
     foreach ($h in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt' -Force)) {
         $hits = @(Select-String -LiteralPath $h.FullName -Pattern '(?i)(irm|iwr|invoke-restmethod|invoke-webrequest)\b.{0,200}\|\s*(iex|invoke-expression)' |
                   Where-Object { $_.Line -match '(?i)activ|massgrave|get\.activated|kms|hwid|ohook|tsforge' -and $_.Line -notmatch '(?i)license\.info\.vn|LicAudit' })
-        if ($hits.Count) { Add-Finding 'Windows' 'Lịch sử lệnh crack' D2 ("Lệnh: " + $hits[0].Line.Trim()) $h.FullName 'Người dùng từng tải và chạy công cụ kích hoạt (dấu vết, không phải cơ chế đang chạy).' }
+        if ($hits.Count) { Add-Finding 'Windows' 'Lịch sử lệnh crack' D2 ("Lệnh: " + $hits[0].Line.Trim()) $h.FullName 'Người dùng từng tải và chạy công cụ kích hoạt (dấu vết, không phải cơ chế đang chạy).' 'History' @{ File = $h.FullName; Lines = @($hits | ForEach-Object { $_.Line }) } }
     }
 
     # HWID / GenuineTicket (chỉ để tham khảo)
