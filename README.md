@@ -26,8 +26,7 @@ PowerShell 5.1 trở lên, mở bằng **Run as Administrator**:
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\NTCOM-LicAudit.ps1                                   # mở menu tương tác
-.\NTCOM-LicAudit.ps1 -NoHtml:$false -Customer "ABC"     # quét ngay, không qua menu
-.\NTCOM-LicAudit.ps1 -Customer "Công ty ABC"           # ghi tên khách lên báo cáo
+.\NTCOM-LicAudit.ps1 -Customer "Công ty ABC"           # quét ngay (có tham số thì không mở menu), ghi tên khách lên báo cáo
 .\NTCOM-LicAudit.ps1 -ComputerListFile .\may.txt -Credential (Get-Credential)   # quét nhiều máy
 .\NTCOM-LicAudit.ps1 -Fix -WhatIf                      # xem trước việc dọn, không đổi gì
 .\NTCOM-LicAudit.ps1 -Fix                              # dọn, tái tạo kho SPP nếu cần, kích hoạt lại
