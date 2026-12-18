@@ -19,14 +19,35 @@ Mặc định **chỉ đọc**, không gửi dữ liệu ra mạng, không tải
 
 Mức kết luận: **Có dấu vết can thiệp** (dấu hiệu chắc chắn) > **Nghi vấn** > **Cần xác minh** (có thể là cấu hình hợp lệ) > **Không phát hiện**.
 
-## Cách chạy
+## Chạy nhanh bằng một dòng lệnh
+
+Mở PowerShell (không cần mở bằng Administrator, công cụ tự hỏi UAC) rồi dán:
+
+```powershell
+irm https://raw.githubusercontent.com/nhcntcom-rgb/ntcom-licaudit/main/install.ps1 | iex
+```
+
+Truyền tham số khi chạy nhanh:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/nhcntcom-rgb/ntcom-licaudit/main/install.ps1))) -Scan -Customer "Công ty ABC"
+```
+
+Bộ nạp `install.ps1` an toàn hơn kiểu `irm | iex` thông thường:
+- Tải `NTCOM-LicAudit.ps1` theo **thẻ phiên bản cố định**, không lấy nhánh `main`.
+- **So SHA-256** với giá trị ghi sẵn trong bộ nạp; lệch là dừng.
+- Lưu ra tệp rồi chạy **chính tệp đã kiểm** khi nâng quyền, không tải lại lần hai.
+
+Máy cơ quan nên tải tệp theo thẻ, tự so `Get-FileHash` với giá trị `$Sha256` trong `install.ps1`, rồi mới chạy (mục dưới).
+
+## Cách chạy từ tệp
 
 PowerShell 5.1 trở lên, mở bằng **Run as Administrator**:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\NTCOM-LicAudit.ps1                                   # mở menu tương tác
-.\NTCOM-LicAudit.ps1 -Customer "Công ty ABC"           # quét ngay (có tham số thì không mở menu), ghi tên khách lên báo cáo
+.\NTCOM-LicAudit.ps1 -Scan -Customer "Công ty ABC"     # quét ngay không qua menu, ghi tên khách lên báo cáo
 .\NTCOM-LicAudit.ps1 -ComputerListFile .\may.txt -Credential (Get-Credential)   # quét nhiều máy
 .\NTCOM-LicAudit.ps1 -Fix -WhatIf                      # xem trước việc dọn, không đổi gì
 .\NTCOM-LicAudit.ps1 -Fix                              # dọn, tái tạo kho SPP nếu cần, kích hoạt lại
@@ -55,3 +76,9 @@ Ghi công: xem `NOTICE`.
 
 - 1.1.0 (18/12/2026): thêm 2 dấu hiệu Office Retail->Volume và kho SPP; xoá lịch sử crack, khôi phục OSPPC.DLL, tái tạo kho SPP, kích hoạt Windows/Office bằng key, changepk, hạ về Home; menu tương tác.
 - 1.0.0 (17/12/2026): bản đầu.
+
+## Phát hành bản mới
+
+1. Sửa mã, tăng `$Script:ToolVersion` trong `NTCOM-LicAudit.ps1`.
+2. `python3 tools/set-hash.py v<x.y.z>` để ghi phiên bản và SHA-256 vào `install.ps1`.
+3. Commit, tạo thẻ `v<x.y.z>`, push nhánh `main` và thẻ. Thẻ phải có trước khi người dùng chạy lệnh một dòng.

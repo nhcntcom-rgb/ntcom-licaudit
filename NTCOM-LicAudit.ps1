@@ -47,10 +47,11 @@ param(
     [string[]]$ComputerName,
     [string]$ComputerListFile,
     [System.Management.Automation.PSCredential]$Credential,
-    [string]$OutDir = (Join-Path (Get-Location) 'NTCOM-LicAudit-Reports'),
+    [string]$OutDir = '',
     [string]$Customer = '',
     [switch]$Fix,
     [switch]$Menu,
+    [switch]$Scan,
     [string]$ActivateWindowsKey,
     [string]$ActivateOfficeKey,
     [switch]$ResetSppStore,
@@ -59,7 +60,7 @@ param(
 )
 
 $Script:ToolName    = 'NTCOM LicAudit'
-$Script:ToolVersion = '1.1.0'
+$Script:ToolVersion = '1.1.1'
 
 # =============================================================================
 #  KHỐI QUÉT - tự chứa để chạy được cả cục bộ lẫn từ xa (Invoke-Command)
@@ -917,6 +918,13 @@ function Show-Menu {
 # =============================================================================
 #  CHẠY
 # =============================================================================
+# Thư mục báo cáo: mặc định cạnh thư mục đang đứng; nếu đang ở thư mục hệ thống (cửa sổ Admin mở ở System32) thì ra Desktop
+if (-not $OutDir) {
+    $here = (Get-Location).ProviderPath
+    if (-not $here -or $here -like "$env:windir*" -or $here -like "$env:ProgramFiles*") { $here = [Environment]::GetFolderPath('Desktop') }
+    $OutDir = Join-Path $here 'NTCOM-LicAudit-Reports'
+}
+
 $targets = @()
 if ($ComputerName) { $targets += $ComputerName }
 if ($ComputerListFile) { $targets += Read-Targets $ComputerListFile }
@@ -932,7 +940,8 @@ if (-not $remote -and -not $isAdmin) { Write-Host '  Cảnh báo: chưa chạy b
 if ($localAction -and -not $isAdmin) { throw 'Thao tác dọn/kích hoạt cần quyền Administrator.' }
 
 $interactive = $Host.Name -eq 'ConsoleHost' -and [Environment]::UserInteractive
-if ($Menu -or ($interactive -and $PSBoundParameters.Count -eq 0)) { Show-Menu; return }
+$hasAction = $Scan -or $remote -or $localAction -or $PassThru
+if ($Menu -or ($interactive -and -not $hasAction)) { Show-Menu; return }
 
 if ($ActivateWindowsKey) { Invoke-ActivateWindows -Key $ActivateWindowsKey }
 if ($ActivateOfficeKey)  { Invoke-ActivateOffice -Key $ActivateOfficeKey }
