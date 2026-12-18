@@ -60,7 +60,7 @@ param(
 )
 
 $Script:ToolName    = 'NTCOM LicAudit'
-$Script:ToolVersion = '1.1.2'
+$Script:ToolVersion = '1.1.3'
 
 # =============================================================================
 #  KHỐI QUÉT - tự chứa để chạy được cả cục bộ lẫn từ xa (Invoke-Command)
@@ -396,7 +396,7 @@ $Script:ScanBlock = {
         HasBiosOemKey    = [bool]$oemKey
         Inventory   = $inventory
         Licenses    = @($licenses)
-        Findings    = @($findings)
+        Findings    = $findings.ToArray()   # @(List[object]) trong @{} lỗi "Argument types do not match"
         SoftwareCount = @($software).Count
     }
 }

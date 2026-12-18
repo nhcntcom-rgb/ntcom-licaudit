@@ -12,8 +12,8 @@
 & {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$ToolArgs)
 
-    $Ver    = 'v1.1.2'
-    $Sha256 = '0E3492C30E1243A3C594B9CEAECC39BEF5B2A141A19DEE38A0F795B9987DB8A7'
+    $Ver    = 'v1.1.3'
+    $Sha256 = 'D6710A11AD5172344ABC4F6FBB72131FD96D642CB19132183D1DAAC8EDD73B7D'
     $Repo   = 'nhcntcom-rgb/ntcom-licaudit'
     $Url    = "https://raw.githubusercontent.com/$Repo/$Ver/NTCOM-LicAudit.ps1"
 
